@@ -40,8 +40,11 @@ from sellbird.workspace_home import NotOnHosted, require_self_hosted
 SERVER_NAME = "sellbird"
 CODEX_MARKER = ("# Added by Sellbird (sellbird mcp install). "
                 "Remove with: sellbird mcp uninstall codex")
+GROK_MARKER = ("# Added by Sellbird (sellbird mcp install). "
+               "Remove with: sellbird mcp uninstall grok")
 
-CLIENT_NAMES = {"claude": "Claude Code", "claude_desktop": "Claude desktop", "codex": "Codex"}
+CLIENT_NAMES = {"claude": "Claude Code", "claude_desktop": "Claude desktop", "codex": "Codex",
+                "grok": "Grok"}
 RESTART_CLAUDE = "If Claude Code is open, restart it."
 RESTART_DESKTOP = ("Quit Claude desktop completely (Cmd+Q on a Mac, File > Exit on Windows) "
                    "and open it again to load it.")
@@ -54,10 +57,14 @@ REFUSE_FOREIGN_CLAUDE = ("~/.claude.json already has a Sellbird server that this
 REFUSE_BAD_TOML = "~/.codex/config.toml isn't valid TOML, so it was left alone."
 REFUSE_FOREIGN_CODEX = ("~/.codex/config.toml already has a Sellbird server that this "
                         "command didn't add. Edit it yourself, or remove it and run this again.")
+REFUSE_BAD_GROK_TOML = "~/.grok/config.toml isn't valid TOML, so it was left alone."
+REFUSE_FOREIGN_GROK = ("~/.grok/config.toml already has a Sellbird server that this "
+                       "command didn't add. Edit it yourself, or remove it and run this again.")
 VERIFY_FAILED = "The change didn't check out, so your original file was restored."
 NOT_TTY = "Nothing was changed. Re-run with --yes to apply."
 CLAUDE_LABEL = "~/.claude.json"
 CODEX_LABEL = "~/.codex/config.toml"
+GROK_LABEL = "~/.grok/config.toml"
 DESKTOP_LABEL = "claude_desktop_config.json"
 REFUSE_NO_DESKTOP = "Claude desktop isn't installed here (no Claude settings folder)."
 REFUSE_BAD_DESKTOP_JSON = "Claude desktop's claude_desktop_config.json isn't valid JSON, so it was left alone."
@@ -84,7 +91,7 @@ class InstallVerifyFailed(InstallError):
 
 @dataclass(frozen=True)
 class PlannedChange:
-    client: Literal["claude", "claude_desktop", "codex"]
+    client: Literal["claude", "claude_desktop", "codex", "grok"]
     # add / replace / remove edit the file at `path`; cli runs `argv` (after
     # `pre_argv`, when an older entry of ours has to go first).
     action: Literal["add", "replace", "remove", "none", "refuse", "cli"]
@@ -382,7 +389,7 @@ def _read_codex(path: Path) -> tuple[str | None, dict | None, str]:
         return None, None, REFUSE_BAD_TOML
 
 
-def _our_block(text: str) -> tuple[int, int] | None:
+def _our_block(text: str, marker: str = CODEX_MARKER) -> tuple[int, int] | None:
     """Line range [start, end) of our marked block, or None if not marked.
 
     It runs from the marker to the line before the next table header (or the
@@ -391,7 +398,7 @@ def _our_block(text: str) -> tuple[int, int] | None:
     lines = text.splitlines(keepends=True)
     for i, line in enumerate(lines):
         if _OUR_HEADER.match(line):
-            if i == 0 or lines[i - 1].rstrip("\r\n") != CODEX_MARKER:
+            if i == 0 or lines[i - 1].rstrip("\r\n") != marker:
                 return None
             end = i + 1
             while end < len(lines) and not _HEADER.match(lines[end]):
@@ -452,6 +459,80 @@ def _codex_new_text(action: str, text: str) -> str:
         return "".join(lines[:start]) + render_codex_block(server_entry()) + "".join(lines[end:])
     if start > 0 and not lines[start - 1].strip():
         start -= 1                                     # the blank line the add put there
+    return "".join(lines[:start] + lines[end:])
+
+
+def _grok_path(home: Path) -> Path:
+    return Path(home) / ".grok" / "config.toml"
+
+
+def render_grok_block(entry: dict) -> str:
+    return render_codex_block(entry).replace(CODEX_MARKER, GROK_MARKER, 1)
+
+
+def _read_grok(path: Path) -> tuple[str | None, dict | None, str]:
+    if path.is_symlink():
+        return None, None, _symlink_refusal(GROK_LABEL)
+    if not path.exists():
+        return None, {}, ""
+    try:
+        text = _text(path.read_bytes())
+        return text, tomllib.loads(text), ""
+    except OSError as e:
+        return None, None, _unreadable(GROK_LABEL, e)
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return None, None, REFUSE_BAD_GROK_TOML
+
+
+def plan_grok(*, home: Path) -> PlannedChange:
+    path = _grok_path(home)
+    text, doc, refusal = _read_grok(path)
+    if refusal:
+        return PlannedChange("grok", "refuse", path, "", refusal)
+    current = (doc.get("mcp_servers") or {}).get(SERVER_NAME)
+    if current is not None and current == server_entry():
+        return PlannedChange("grok", "none", path, "")
+    new = _prefixed("+", render_grok_block(server_entry()))
+    if current is None:
+        return PlannedChange("grok", "add", path, "\n".join(new))
+    block = _our_block(text or "", GROK_MARKER)
+    if block is None:
+        return PlannedChange("grok", "refuse", path, "", REFUSE_FOREIGN_GROK)
+    old = "".join(text.splitlines(keepends=True)[block[0]:block[1]])
+    return PlannedChange("grok", "replace", path, "\n".join(_prefixed("-", old) + new),
+                         old_json=json.dumps(current))
+
+
+def plan_uninstall_grok(*, home: Path) -> PlannedChange:
+    path = _grok_path(home)
+    text, doc, refusal = _read_grok(path)
+    if refusal:
+        return PlannedChange("grok", "refuse", path, "", refusal)
+    if (doc.get("mcp_servers") or {}).get(SERVER_NAME) is None:
+        return PlannedChange("grok", "none", path, "",
+                             "Sellbird isn't set up for Grok; nothing to remove.")
+    block = _our_block(text or "", GROK_MARKER)
+    if block is None:
+        return PlannedChange("grok", "refuse", path, "", REFUSE_FOREIGN_GROK)
+    old = "".join(text.splitlines(keepends=True)[block[0]:block[1]])
+    return PlannedChange("grok", "remove", path, "\n".join(_prefixed("-", old)),
+                         old_json=json.dumps((doc.get("mcp_servers") or {}).get(SERVER_NAME)))
+
+
+def _grok_new_text(action: str, text: str) -> str:
+    if action == "add":
+        if text and not text.endswith("\n"):
+            text += "\n"
+        return text + ("\n" if text else "") + render_grok_block(server_entry())
+    block = _our_block(text, GROK_MARKER)
+    if block is None:
+        raise InstallError(REFUSE_FOREIGN_GROK)
+    lines = text.splitlines(keepends=True)
+    start, end = block
+    if action == "replace":
+        return "".join(lines[:start]) + render_grok_block(server_entry()) + "".join(lines[end:])
+    if start > 0 and not lines[start - 1].strip():
+        start -= 1
     return "".join(lines[:start] + lines[end:])
 
 
@@ -550,7 +631,8 @@ def _restore(data: bytes, backup: Path, target: Path) -> None:
 
 
 def _label(change: PlannedChange) -> str:
-    return {"claude": CLAUDE_LABEL, "claude_desktop": DESKTOP_LABEL}.get(change.client, CODEX_LABEL)
+    return {"claude": CLAUDE_LABEL, "claude_desktop": DESKTOP_LABEL,
+            "grok": GROK_LABEL}.get(change.client, CODEX_LABEL)
 
 
 def _cant_back_up(label: str, e: OSError) -> InstallError:
@@ -602,11 +684,13 @@ def _apply_file(change: PlannedChange, now: datetime) -> None:
         elif change.client == "claude_desktop":
             new_text = _claude_new_text(change.action, original, REFUSE_FOREIGN_DESKTOP)
             parts = _claude_parts
+        elif change.client == "grok":
+            new_text, parts = _grok_new_text(change.action, original), _codex_parts
         else:
             new_text, parts = _codex_new_text(change.action, original), _codex_parts
     except (ValueError, UnicodeDecodeError):           # changed since the preview
-        bad = {"claude": REFUSE_BAD_JSON, "claude_desktop": REFUSE_BAD_DESKTOP_JSON}.get(
-            change.client, REFUSE_BAD_TOML)
+        bad = {"claude": REFUSE_BAD_JSON, "claude_desktop": REFUSE_BAD_DESKTOP_JSON,
+               "grok": REFUSE_BAD_GROK_TOML}.get(change.client, REFUSE_BAD_TOML)
         raise InstallError(bad)
     backup = _back_up(change, data, now)               # only once it parsed: no stray backup
     try:
@@ -686,6 +770,8 @@ def apply_change(change: PlannedChange, *, runner=subprocess.run, now: datetime)
         return f"{done} {RESTART_CLAUDE}"
     if change.client == "claude_desktop":
         return f"{done} {RESTART_DESKTOP}"
+    if change.client == "grok":
+        return f"{done} Start a new Grok session to use it."
     return f"{done} Restart Codex to pick it up."
 
 
@@ -695,6 +781,7 @@ def print_config() -> str:
     return "\n\n".join([
         json.dumps({"mcpServers": {SERVER_NAME: entry}}, indent=2),
         render_codex_block(entry).rstrip("\n"),
+        render_grok_block(entry).rstrip("\n") + "\n# Grok reads this from ~/.grok/config.toml",
         (f"Any other MCP client: command {entry['command']}, args -P -m sellbird mcp, "
          f"env {HOME_ENV}={entry['env'][HOME_ENV]}"),
     ])
@@ -735,6 +822,9 @@ def run_command(action: str, client: str | None, *, print_only: bool = False,
     elif target == "claude_desktop":
         plan = plan_claude_desktop if action == "install" else plan_uninstall_claude_desktop
         change = plan(env=env, home=home)
+    elif target == "grok":
+        plan = plan_grok if action == "install" else plan_uninstall_grok
+        change = plan(home=home)
     else:
         plan = plan_codex if action == "install" else plan_uninstall_codex
         change = plan(env=env, home=home)

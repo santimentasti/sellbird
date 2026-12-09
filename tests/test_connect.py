@@ -509,3 +509,43 @@ def test_replace_retries_then_says_it_is_locked(tmp_path, monkeypatch):
     with pytest.raises(mi.FileLocked):
         mi._replace(str(tmp), target, tries=3, wait=0)
     assert len(tries) == 3
+
+
+def test_grok_keeps_the_rest_of_the_config(tmp_path):
+    path = tmp_path / ".grok" / "config.toml"
+    path.parent.mkdir()
+    path.write_text('[mcp_servers.other]\ncommand = "other"\n\n[model]\nname = "grok"\n',
+                    encoding="utf-8")
+    change = mi.plan_grok(home=tmp_path)
+    assert change.action == "add"
+    message = mi.apply_change(change, now=NOW)
+    doc = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert doc["model"] == {"name": "grok"}
+    assert doc["mcp_servers"]["other"]["command"] == "other"
+    assert doc["mcp_servers"]["sellbird"] == mi.server_entry()
+    assert "Start a new Grok session" in message
+    assert "grok" in connect.detect(home=tmp_path, env={}, which=no_cli, platform="win32")
+
+
+def test_grok_refuses_a_sellbird_block_it_did_not_write(tmp_path):
+    path = tmp_path / ".grok" / "config.toml"
+    path.parent.mkdir()
+    path.write_text('[mcp_servers.sellbird]\ncommand = "nope"\nargs = ["mcp"]\n', encoding="utf-8")
+    change = mi.plan_grok(home=tmp_path)
+    assert change.action == "refuse"
+    assert "didn't add" in change.reason
+    mi.apply_change(change, now=NOW)
+    assert "nope" in path.read_text(encoding="utf-8")
+
+
+def test_grok_remove_takes_only_our_block(tmp_path):
+    path = tmp_path / ".grok" / "config.toml"
+    path.parent.mkdir()
+    path.write_text('[model]\nname = "grok"\n', encoding="utf-8")
+    mi.apply_change(mi.plan_grok(home=tmp_path), now=NOW)
+    change = mi.plan_uninstall_grok(home=tmp_path)
+    assert change.action == "remove"
+    mi.apply_change(change, now=NOW)
+    doc = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert doc["model"] == {"name": "grok"}
+    assert "sellbird" not in doc.get("mcp_servers", {})

@@ -1,9 +1,10 @@
 """`sellbird connect`: put Sellbird into every agent on this machine in one step.
 
-It finds Claude Code, Claude desktop and Codex (the Codex CLI and the Codex
-app share ~/.codex/config.toml), shows what it will add to each, and adds them
-all on one yes. `sellbird connect claude-desktop` (or `claude`, `codex`) does
-one; `--remove` takes Sellbird out again.
+It finds Claude Code, Claude desktop, Codex (the Codex CLI and the Codex
+app share ~/.codex/config.toml) and Grok (~/.grok/config.toml), shows what it
+will add to each, and adds them all on one yes. `sellbird connect
+claude-desktop` (or `claude`, `codex`, `grok`) does one; `--remove` takes
+Sellbird out again.
 
 The writing is `mcp_install`'s: the same merge, backup, refusal of a Sellbird
 entry this command didn't write, re-read and verify. No entry holds a token:
@@ -30,8 +31,9 @@ from sellbird import mcp_install as mi
 from sellbird.paths import HOME_ENV, PROJECT_ROOT
 from sellbird.workspace_home import NotOnHosted, require_self_hosted
 
-TARGETS = ("claude", "claude_desktop", "codex")
-NONE_FOUND = ("No agent found on this machine: no Claude Code, no Claude desktop, no Codex.\n"
+TARGETS = ("claude", "claude_desktop", "codex", "grok")
+NONE_FOUND = ("No agent found on this machine: no Claude Code, no Claude desktop, "
+              "no Codex, no Grok.\n"
               "Install one, then run sellbird connect again. To add Sellbird by hand, "
               "sellbird mcp install --print shows the entry.")
 CHATGPT_NOTE = ("ChatGPT and claude.ai in a browser can't reach Sellbird on this machine. "
@@ -41,6 +43,7 @@ AFTER = {
     "claude_desktop": ("In Claude desktop, quit it completely and open it again, then ask: "
                        "\"Open Sellbird\"."),
     "codex": "In Codex, start a new session and ask: \"Open Sellbird\".",
+    "grok": "In Grok, start a new session and ask: \"Open Sellbird\".",
 }
 
 
@@ -54,6 +57,8 @@ def detect(*, home: Path, env: Mapping[str, str], which=shutil.which,
         found.append("claude_desktop")
     if mi._codex_detected(which, env, home):
         found.append("codex")
+    if which("grok") or (Path(home) / ".grok").is_dir():
+        found.append("grok")
     return found
 
 
@@ -66,6 +71,9 @@ def plan(target: str, remove: bool, *, home: Path, env: Mapping[str, str],
     if target == "claude_desktop":
         fn = mi.plan_uninstall_claude_desktop if remove else mi.plan_claude_desktop
         return fn(env=env, home=home, platform=platform)
+    if target == "grok":
+        fn = mi.plan_uninstall_grok if remove else mi.plan_grok
+        return fn(home=home)
     fn = mi.plan_uninstall_codex if remove else mi.plan_codex
     return fn(env=env, home=home)
 
@@ -110,7 +118,7 @@ def run_command(target: str | None = None, *, remove: bool = False, yes: bool = 
                 isatty: Callable[[], bool] | None = None,
                 ask: Callable[[str], str] = input, out: Callable[[str], None] = print,
                 now: datetime | None = None) -> int:
-    """`sellbird connect [claude|claude-desktop|codex] [--remove] [--yes]`.
+    """`sellbird connect [claude|claude-desktop|codex|grok] [--remove] [--yes]`.
 
     0: everything asked for is in place (or nothing needed doing).
     1: something was refused or failed, or the person said no.
@@ -278,5 +286,6 @@ def apply_one(agent: str, action: str, *, home: Path | None = None,
         return {"success": False, "message": str(e)}
     nxt = {"claude": "Start a new Claude Code session.",
            "claude_desktop": "Quit Claude desktop completely and open it again.",
-           "codex": "Start a new Codex session."}[target]
+           "codex": "Start a new Codex session.",
+           "grok": "Start a new Grok session."}[target]
     return {"success": True, "message": message, "next": nxt}
